@@ -5,16 +5,16 @@
 #   brew install sothearasao/keys-layer/keys-layer
 #   # or, for unreleased main: brew install --HEAD sothearasao/keys-layer/keys-layer
 #
-# After install: grant Privacy, open Keys Layer from /Applications, Turn On.
+# After install or upgrade: keys-layer-setup
 
 class KeysLayer < Formula
   desc "Hold-to-layer keyboard remapper for macOS (Karabiner VirtualHID)"
   homepage "https://github.com/sothearasao/keys-layer"
-  # Stable snapshot of main (driver stdout silenced so the log no longer balloons; HID scan cache).
+  # Stable snapshot of main (one-command setup, driver self-repair, reseize leak fix).
   # v0.1.3 / v0.1.4 archives are missing keys-layer-emergency-stop.sh.
-  url "https://github.com/sothearasao/keys-layer/archive/8237d17c9e0d0c76013008cf27a5937475e99469.tar.gz"
-  sha256 "11450a29ad9506e59657f122a7716bc830254af3ef34d556f6084ca1853bf117"
-  version "0.1.12"
+  url "https://github.com/sothearasao/keys-layer/archive/948be9e1c9e14f5da3ce6e5a0ed01a395ed8a3ea.tar.gz"
+  sha256 "dc976313d4b902b9b97e48d537146b56e9d1f1c53e5a54623c304c46771bea85"
+  version "0.1.13"
   license "MIT"
   head "https://github.com/sothearasao/keys-layer.git", branch: "main"
 
@@ -63,6 +63,8 @@ class KeysLayer < Formula
 
     (pkgshare/"examples").install "config.example.toml"
     pkgshare.install "packaging/local.keys-layer.plist.in"
+    pkgshare.install "packaging/org.pqrs.Karabiner-VirtualHIDDevice-Daemon.plist"
+    pkgshare.install "scripts/setup-virtualhid.sh"
     pkgshare.install "scripts/keys-layer-setup"
     pkgshare.install "scripts/keys-layer-emergency-stop.sh"
     pkgshare.install "scripts/keys-layer-ctl"
@@ -117,27 +119,18 @@ class KeysLayer < Formula
 
   def caveats
     <<~EOS
-      Permanent requirements (macOS):
-        • Karabiner VirtualHIDDevice driver + daemon
-          (./scripts/setup-virtualhid.sh or Karabiner-Elements)
-        • Accessibility + Input Monitoring for:
+      Finish setup, and run again after every upgrade:
+        keys-layer-setup
+
+      It installs the Karabiner VirtualHID driver if needed, starts remapping and
+      opens the menu bar app. macOS asks you to approve two things yourself:
+        • the driver extension (first time only)
+        • Input Monitoring + Accessibility for
             #{opt_bin}/keys-layer
-        • Do not run Karabiner-Elements Core-Service alongside keys-layer
+          (again after an upgrade, because the binary changed)
 
-      Simple use:
-        1. Grant Accessibility + Input Monitoring to the binary above
-        2. keys-layer-menu
-           (always refreshes /Applications/Keys Layer.app, then opens it)
-        3. Menu bar → Turn Remapping On  (admin password once;
-           creates config + LaunchDaemon on first On)
-        4. Menu → Refresh Keyboards… → toggle MacBook / external boards
-        Remapping does NOT start at login — only when you turn it on.
-
-      After brew upgrade, re-run: keys-layer-menu
-      (Homebrew often cannot overwrite /Applications by itself.)
-
+      Remapping stays off after a reboot until you turn it on in the menu bar.
       Emergency stop: keys-layer-emergency-stop
-      Uninstall app copy: rm -rf "/Applications/Keys Layer.app"
       Docs: #{homepage}
     EOS
   end
@@ -147,6 +140,8 @@ class KeysLayer < Formula
     assert_predicate bin/"keys-layer-setup", :executable?
     assert_predicate bin/"keys-layer-emergency-stop", :executable?
     assert_predicate bin/"keys-layer-ctl", :executable?
-    assert_path_exists prefix/"Keys Layer.app" if (prefix/"Keys Layer.app").exist?
+    assert_path_exists pkgshare/"setup-virtualhid.sh"
+    assert_path_exists pkgshare/"org.pqrs.Karabiner-VirtualHIDDevice-Daemon.plist"
+    assert_match "keys-layer-setup", shell_output("#{bin}/keys-layer-setup --help")
   end
 end

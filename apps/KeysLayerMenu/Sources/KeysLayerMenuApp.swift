@@ -35,13 +35,10 @@ final class MenuModel: ObservableObject {
 
   init() {
     keyboards = DaemonController.listConnectedKeyboards()
-    DaemonController.pulseMenuHeartbeat()
     refresh()
     refreshLaunchAtLogin()
     timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
       Task { @MainActor in
-        // Remapper watches this file; quitting the menu stops remapping.
-        DaemonController.pulseMenuHeartbeat()
         self?.refresh()
       }
     }
@@ -49,7 +46,9 @@ final class MenuModel: ObservableObject {
 
   func refresh() {
     guard !busy else { return }
-    isOn = DaemonController.statusOn()
+    // Assign only on change: every @Published write re-renders the menu.
+    let on = DaemonController.statusOn()
+    if isOn != on { isOn = on }
     // Live connected only — never the config allowlist.
     let latest = DaemonController.listConnectedKeyboards()
     if keyboards.map(\.id) != latest.map(\.id)
@@ -59,7 +58,7 @@ final class MenuModel: ObservableObject {
     }
     if isOn {
       let denied = DaemonController.currentSessionDeniedPrivacy()
-      needsPrivacyFix = denied
+      if needsPrivacyFix != denied { needsPrivacyFix = denied }
       if denied {
         lastError =
           "Input Monitoring not active. Enable it for:\n\(remapperPath)\n(not Keys Layer.app), then remapping will restart automatically — or click Fix below."
@@ -68,13 +67,12 @@ final class MenuModel: ObservableObject {
           applyPrivacyRestart()
         }
       } else {
-        if needsPrivacyFix { needsPrivacyFix = false }
         if lastError?.contains("Input Monitoring") == true {
           lastError = nil
         }
       }
     } else {
-      needsPrivacyFix = false
+      if needsPrivacyFix { needsPrivacyFix = false }
       didAutoRestartForPrivacy = false
     }
   }
@@ -142,14 +140,8 @@ final class MenuModel: ObservableObject {
     let target = enabled
     Task.detached {
       do {
-        if target {
-          DaemonController.pulseMenuHeartbeat()
-        } else {
-          DaemonController.clearMenuHeartbeat()
-        }
         try DaemonController.setEnabled(target)
         if target {
-          DaemonController.pulseMenuHeartbeat()
           // Wait for remapper to publish live HID names.
           try? await Task.sleep(nanoseconds: 2_500_000_000)
         }
@@ -176,7 +168,7 @@ final class MenuModel: ObservableObject {
     lastError = "Restarting remapping so Privacy applies…"
     Task.detached {
       do {
-        try DaemonController.setEnabled(false)
+        // "on" already replaces the running process — one password, not two.
         try DaemonController.setEnabled(true)
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         let keyboards = DaemonController.listConnectedKeyboards()
@@ -245,7 +237,6 @@ final class MenuModel: ObservableObject {
     lastError = "Stopping remapping…"
     busy = true
     Task.detached {
-      DaemonController.clearMenuHeartbeat()
       if DaemonController.statusOn() {
         try? DaemonController.setEnabled(false)
       }

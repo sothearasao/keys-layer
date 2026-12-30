@@ -60,6 +60,7 @@ fi
 
 echo "==> removing binary"
 for path in "${BIN_PATH}" "${CARGO_BIN}" "/usr/local/bin/keys-layer-ctl" \
+  "/usr/local/bin/keys-layer-setup" \
   "/opt/homebrew/bin/keys-layer-ctl" "/usr/local/bin/keys-layer-menu" \
   "/opt/homebrew/bin/keys-layer-menu"; do
   if [[ -e "${path}" ]]; then
@@ -67,6 +68,11 @@ for path in "${BIN_PATH}" "${CARGO_BIN}" "/usr/local/bin/keys-layer-ctl" \
     echo "    removed ${path}"
   fi
 done
+
+if [[ -d /usr/local/share/keys-layer ]]; then
+  sudo rm -rf /usr/local/share/keys-layer
+  echo "    removed /usr/local/share/keys-layer"
+fi
 
 echo "==> removing menu bar app"
 for app in "/Applications/Keys Layer.app"; do

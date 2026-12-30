@@ -29,18 +29,14 @@ See **[quickstart.md](./quickstart.md)** or install with **[Homebrew](./homebrew
 ```bash
 brew tap sothearasao/keys-layer https://github.com/sothearasao/keys-layer.git
 brew trust sothearasao/keys-layer
-brew install --HEAD sothearasao/keys-layer/keys-layer
-# grant Accessibility + Input Monitoring to:
-#   $(brew --prefix)/opt/keys-layer/bin/keys-layer
-# open Keys Layer from /Applications → Turn Remapping On
+brew install sothearasao/keys-layer/keys-layer
+keys-layer-setup   # driver, permissions, start; also run after upgrades
 ```
 
 From source:
 
 ```bash
-./scripts/install.sh
-# grant Accessibility + Input Monitoring to /usr/local/bin/keys-layer
-tail -20 /var/log/keys-layer.log
+./scripts/install.sh   # builds, then runs keys-layer-setup
 ```
 
 | Doc | When |
@@ -111,7 +107,8 @@ crates/
 ## Development
 
 ```bash
-cargo test -p keys-layer-core
+cargo test --workspace
+./scripts/tests/ctl_test.sh   # macOS control script
 cargo build -p keys-layer
 cargo install --path crates/keys-layer --force
 ```
@@ -140,7 +137,7 @@ See **[linux.md](./linux.md)** — needs access to `/dev/input` (grab) and `/dev
 ### Other
 
 - Do **not** run Karabiner-Elements remapping at the same time on macOS — only one process can grab the keyboard.
-- Uses `karabiner-driverkit` **0.3.x** (compatible with Karabiner-Elements’ bundled VirtualHID daemon ~6.x). Version **0.4.x** needs standalone VirtualHIDDevice v8.0.0 and will fail with `connect_failed asio.system:2` against KE’s daemon.
+- Uses `karabiner-driverkit` **0.3.2** (compatible with Karabiner-Elements’ bundled VirtualHID daemon ~6.x). Version **0.4.x** needs standalone VirtualHIDDevice v8.0.0 and will fail with `connect_failed asio.system:2` against KE’s daemon.
 
 ## License
 

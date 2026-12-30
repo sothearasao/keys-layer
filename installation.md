@@ -20,9 +20,8 @@ From the repo:
 That one command:
 
 1. Builds a release binary → `/usr/local/bin/keys-layer`
-2. Creates `~/.config/keys-layer/config.toml` if missing (from `config.example.toml`)
-3. Installs the LaunchDaemon (`local.keys-layer`) so it starts at login
-4. Tries to disable **Karabiner-Core-Service** (keeps the VirtualHID daemon)
+2. Installs **Keys Layer.app** and the `keys-layer-ctl` / `keys-layer-setup` helpers
+3. Runs `keys-layer-setup`: VirtualHID driver, config, LaunchDaemon (`local.keys-layer`), permissions, start
 
 Binary + config only (no daemon):
 
@@ -31,14 +30,12 @@ Binary + config only (no daemon):
 sudo /usr/local/bin/keys-layer ~/.config/keys-layer/config.toml
 ```
 
-### After `install.sh` — still do these once
+### The two approvals macOS needs from you
 
-macOS will not automate them:
+Setup opens the right page and waits for each:
 
 1. **Driver extension** — System Settings → General → Login Items & Extensions → Driver Extensions → enable VirtualHID  
-2. **Privacy** — Accessibility **and** Input Monitoring for `/usr/local/bin/keys-layer`  
-   (remove any old `~/.cargo/bin/keys-layer` entries)  
-3. Confirm VirtualHID **daemon** is running; leave Karabiner-Elements remapping quit  
+2. **Privacy** — Accessibility **and** Input Monitoring for `/usr/local/bin/keys-layer`
 
 Verify:
 
@@ -52,16 +49,7 @@ tail -20 /var/log/keys-layer.log
 
 Config edits hot-reload — **no** rebuild needed for TOML changes.
 
-Replacing the binary often makes macOS drop Input Monitoring even though the path is unchanged. If remaps stop or the log shows `not permitted`:
-
-1. Re-toggle or remove/+ again **Accessibility** and **Input Monitoring** for `/usr/local/bin/keys-layer`  
-2. Then:
-
-```bash
-sudo launchctl kickstart -k system/local.keys-layer
-```
-
-Or just run `./scripts/install.sh` again after fixing Privacy (it kickstarts the daemon).
+Replacing the binary often makes macOS drop Input Monitoring even though the path is unchanged. `install.sh` checks for this at the end; you can also run `keys-layer-setup` at any time.
 
 Details: [configuration.md](./configuration.md#hot-reload).
 

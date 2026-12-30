@@ -8,19 +8,16 @@
 #   keys-layer-emergency-stop
 #
 # Remaps stay OFF until you start again:
-#   sudo launchctl bootstrap system /Library/LaunchDaemons/local.keys-layer.plist
-#   sudo launchctl kickstart -k system/local.keys-layer
-#   # or: keys-layer-setup
+#   sudo keys-layer-ctl on   # or the menu bar: Turn On
 
 set -euo pipefail
 
 echo "==> emergency stop: releasing keyboard from keys-layer"
 
 sudo launchctl bootout system/local.keys-layer 2>/dev/null || true
-sudo pkill -9 keys-layer 2>/dev/null || true
-
-# Extra: if a foreground sudo keys-layer is running
-pkill -9 -f '/keys-layer' 2>/dev/null || true
+# Exact process name only: matching on the path would also kill editors or shells
+# that merely have a keys-layer folder open.
+sudo pkill -9 -x keys-layer 2>/dev/null || true
 
 sleep 0.3
 if pgrep -x keys-layer >/dev/null 2>&1; then
@@ -32,5 +29,4 @@ fi
 
 echo "==> stopped. Keyboard should work via macOS now."
 echo "    Remaps are OFF. To start again later:"
-echo "      sudo launchctl bootstrap system /Library/LaunchDaemons/local.keys-layer.plist"
-echo "      sudo launchctl kickstart -k system/local.keys-layer"
+echo "      menu bar → Turn On   (or: sudo keys-layer-ctl on)"

@@ -138,6 +138,9 @@ fn silence_driver_stdout() {
 pub fn run(config_path: &Path) -> Result<(), String> {
     ensure_root()?;
     silence_driver_stdout();
+    // First line of a session: the menu and keys-layer-ctl scan from here for
+    // Privacy denials, which are logged before the "running" banner below.
+    eprintln!("keys-layer starting");
 
     if !driver_activated() {
         return Err(

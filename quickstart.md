@@ -17,70 +17,35 @@ brew install sothearasao/keys-layer/keys-layer
 keys-layer-setup
 ```
 
-Grant **Accessibility** + **Input Monitoring** to  
-`$(brew --prefix)/opt/keys-layer/bin/keys-layer`, then restart the daemon:
+`keys-layer-setup` installs the driver, starts remapping and opens the menu bar app. It pauses for the two approvals only you can give (driver extension, then Input Monitoring + Accessibility).
 
-```bash
-sudo launchctl kickstart -k system/local.keys-layer
-```
-
-(macOS does not apply new Privacy grants to an already-running process. Re-running `keys-layer-setup` works only because it kickstarts.)
-
-Latest from `main`: `brew install --HEAD sothearasao/keys-layer/keys-layer`
-
-More: [homebrew.md](./homebrew.md).
+Run it again after every `brew upgrade`. More: [homebrew.md](./homebrew.md).
 
 ---
 
 ## Option B — From source
 
-### 1. Driver (once)
-
-Install [Karabiner-Elements](https://karabiner-elements.pqrs.org/) (or the standalone VirtualHID pkg), then enable:
-
-**System Settings → General → Login Items & Extensions → Driver Extensions**  
-→ `org.pqrs.Karabiner-DriverKit-VirtualHIDDevice`
-
-Quit Karabiner-Elements remapping (menu bar). Keep the VirtualHID **daemon** running.
-
----
-
-## 2. Install keys-layer
+Needs [Rust](https://rustup.rs) and the Xcode Command Line Tools.
 
 ```bash
 cd /path/to/keys-layer
 ./scripts/install.sh
 ```
 
----
-
-## 3. Permissions (once)
-
-**System Settings → Privacy & Security** — add and enable:
-
-`/usr/local/bin/keys-layer`
-
-- Accessibility  
-- Input Monitoring  
-
-Then restart so TCC applies (install already started the daemon):
-
-```bash
-sudo launchctl kickstart -k system/local.keys-layer
-```
+This builds everything, then runs the same `keys-layer-setup`. The binary to approve is `/usr/local/bin/keys-layer`.
 
 ---
 
-## 4. Check
+## Check
 
 ```bash
+keys-layer-ctl status          # on
 tail -20 /var/log/keys-layer.log
 ```
 
-You want `keys-layer (DriverKit) running` and **no** `not permitted`.
+You want `keys-layer (DriverKit) running` and **no** `not permitted`. If anything is off, run `keys-layer-setup` again.
 
-Edit config: `~/.config/keys-layer/config.toml` — **hot-reloads on save** (watch the log for `config reloaded OK` or `FAILED`).  
-Rebuild binary: `./scripts/install.sh` — if remaps die afterward, re-toggle Input Monitoring / Accessibility for `/usr/local/bin/keys-layer`, then `sudo launchctl kickstart -k system/local.keys-layer`.
+Edit config: `~/.config/keys-layer/config.toml` — **hot-reloads on save** (watch the log for `config reloaded OK` or `FAILED`).
 
 ---
 

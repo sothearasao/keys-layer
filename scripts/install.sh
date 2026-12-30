@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
-# Install keys-layer: build binary, config, optional LaunchDaemon.
+# Install keys-layer from source: build, install, then run keys-layer-setup
+# (driver, config, LaunchDaemon, permissions, start).
 #
 # Usage (from repo root or any cwd):
-#   ./scripts/install.sh              # binary + config + autostart
+#   ./scripts/install.sh              # everything; remapping ON at the end
 #   ./scripts/install.sh --no-daemon  # binary + config only
-#
-# Prerequisites (still manual — Apple requires them):
-#   - Karabiner VirtualHIDDevice driver + daemon
-#   - Accessibility + Input Monitoring for the installed binary
-#   - Karabiner-Core-Service disabled while using keys-layer
-#
-# See prerequisite.md
 
 set -euo pipefail
 
@@ -19,7 +13,7 @@ for arg in "$@"; do
   case "$arg" in
     --no-daemon) NO_DAEMON=1 ;;
     -h|--help)
-      sed -n '2,14p' "$0" | sed 's/^# \?//'
+      sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -51,18 +45,12 @@ fi
 
 BIN_DIR="/usr/local/bin"
 BIN_PATH="${BIN_DIR}/keys-layer"
-CONFIG_DIR="${REAL_HOME}/.config/keys-layer"
-CONFIG_PATH="${CONFIG_DIR}/config.toml"
-PLIST_LABEL="local.keys-layer"
-PLIST_DEST="/Library/LaunchDaemons/${PLIST_LABEL}.plist"
-PLIST_TEMPLATE="${ROOT}/packaging/local.keys-layer.plist.in"
-EXAMPLE_CONFIG="${ROOT}/config.example.toml"
+SHARE_DIR="/usr/local/share/keys-layer"
 
 echo "==> keys-layer install"
 echo "    user:   ${REAL_USER}"
 echo "    home:   ${REAL_HOME}"
 echo "    binary: ${BIN_PATH}"
-echo "    config: ${CONFIG_PATH}"
 echo
 
 # --- build ---
@@ -93,71 +81,16 @@ sudo cp "${BUILT}" "${BIN_PATH}"
 sudo chown root:wheel "${BIN_PATH}"
 sudo chmod 755 "${BIN_PATH}"
 
-# --- config ---
-echo "==> config"
-mkdir -p "${CONFIG_DIR}"
-if [[ -f "${CONFIG_PATH}" ]]; then
-  echo "    keeping existing ${CONFIG_PATH}"
-else
-  if [[ ! -f "${EXAMPLE_CONFIG}" ]]; then
-    echo "error: missing ${EXAMPLE_CONFIG}" >&2
-    exit 1
-  fi
-  cp "${EXAMPLE_CONFIG}" "${CONFIG_PATH}"
-  chown "${REAL_USER}" "${CONFIG_PATH}" 2>/dev/null || true
-  echo "    created ${CONFIG_PATH} (from config.example.toml)"
-fi
-
-# --- LaunchDaemon ---
-if [[ "${NO_DAEMON}" -eq 0 ]]; then
-  if [[ ! -f "${PLIST_TEMPLATE}" ]]; then
-    echo "error: missing ${PLIST_TEMPLATE}" >&2
-    exit 1
-  fi
-
-  echo "==> installing LaunchDaemon (${PLIST_LABEL})"
-  TMP_PLIST="$(mktemp)"
-  sed \
-    -e "s|__KEYS_LAYER_BIN__|${BIN_PATH}|g" \
-    -e "s|__KEYS_LAYER_CONFIG__|${CONFIG_PATH}|g" \
-    "${PLIST_TEMPLATE}" > "${TMP_PLIST}"
-
-  if ! plutil -lint "${TMP_PLIST}" >/dev/null; then
-    echo "error: generated plist failed plutil -lint" >&2
-    cat "${TMP_PLIST}" >&2
-    rm -f "${TMP_PLIST}"
-    exit 1
-  fi
-
-  sudo cp "${TMP_PLIST}" "${PLIST_DEST}"
-  rm -f "${TMP_PLIST}"
-  sudo chown root:wheel "${PLIST_DEST}"
-  sudo chmod 644 "${PLIST_DEST}"
-
-  # Install plist only — remapping stays OFF until menu bar / keys-layer-ctl on.
-  sudo launchctl bootout "system/${PLIST_LABEL}" 2>/dev/null || true
-  sudo pkill -9 -x keys-layer 2>/dev/null || true
-  echo "    plist installed; remapping OFF (use Keys Layer.app or keys-layer-ctl on)"
-else
-  echo "==> skipping LaunchDaemon (--no-daemon)"
-fi
-
-# --- optional: disable KE Core-Service (keep VirtualHID daemon) ---
-echo "==> disabling Karabiner-Core-Service if present (conflicts with keys-layer)"
-sudo launchctl bootout system/org.pqrs.service.daemon.Karabiner-Core-Service 2>/dev/null || true
-sudo launchctl disable system/org.pqrs.service.daemon.Karabiner-Core-Service 2>/dev/null || true
-sudo killall Karabiner-Core-Service 2>/dev/null || true
-if pgrep -x Karabiner-Core-Service >/dev/null 2>&1; then
-  echo "    warning: Karabiner-Core-Service still running — quit Karabiner-Elements"
-else
-  echo "    Core-Service not running (good)"
-fi
-
-# --- menu bar toggle app + ctl ---
-echo "==> installing keys-layer-ctl"
-sudo cp "${ROOT}/scripts/keys-layer-ctl" "${BIN_DIR}/keys-layer-ctl"
-sudo chown root:wheel "${BIN_DIR}/keys-layer-ctl"
-sudo chmod 755 "${BIN_DIR}/keys-layer-ctl"
+echo "==> installing helper scripts"
+for f in keys-layer-ctl keys-layer-setup; do
+  sudo install -o root -g wheel -m 755 "${ROOT}/scripts/${f}" "${BIN_DIR}/${f}"
+done
+sudo mkdir -p "${SHARE_DIR}/examples"
+sudo install -o root -g wheel -m 755 "${ROOT}/scripts/setup-virtualhid.sh" "${SHARE_DIR}/"
+sudo install -o root -g wheel -m 644 \
+  "${ROOT}/packaging/local.keys-layer.plist.in" \
+  "${ROOT}/packaging/org.pqrs.Karabiner-VirtualHIDDevice-Daemon.plist" "${SHARE_DIR}/"
+sudo install -o root -g wheel -m 644 "${ROOT}/config.example.toml" "${SHARE_DIR}/examples/"
 
 if command -v swift >/dev/null 2>&1; then
   echo "==> building menu bar app (Keys Layer.app)"
@@ -165,44 +98,22 @@ if command -v swift >/dev/null 2>&1; then
   APP_SRC="${ROOT}/dist/Keys Layer.app"
   APP_DEST="/Applications/Keys Layer.app"
   if [[ -d "${APP_SRC}" ]]; then
+    pkill -x KeysLayerMenu 2>/dev/null || true
     sudo rm -rf "${APP_DEST}"
     sudo cp -R "${APP_SRC}" "${APP_DEST}"
     sudo chown -R "${REAL_USER}:staff" "${APP_DEST}" 2>/dev/null || true
     echo "    installed ${APP_DEST}"
-    echo "    open it once (or: open \"${APP_DEST}\") — menu bar keyboard icon toggles remaps"
   fi
 else
   echo "==> skipping menu bar app (swift not found)"
 fi
 
 echo
-echo "==> done"
-echo
-echo "Still required (macOS will not automate these):"
-echo "  1. VirtualHID driver enabled:"
-echo "       System Settings → General → Login Items & Extensions → Driver Extensions"
-echo "  2. Privacy for THIS binary:"
-echo "       ${BIN_PATH}"
-echo "       → Accessibility  AND  Input Monitoring"
-echo "       (remove old ~/.cargo/bin/keys-layer entries if present)"
-echo "  3. Keep Karabiner-Elements remapping quit; VirtualHID daemon must stay running."
-echo
-if [[ "${NO_DAEMON}" -eq 0 ]]; then
-  echo "After enabling Accessibility + Input Monitoring, turn remapping ON from"
-  echo "the menu bar (or: sudo keys-layer-ctl on) so TCC applies to a new process."
-  echo
-  echo "Menu bar: open \"/Applications/Keys Layer.app\""
-  echo "  Remapping does NOT start at login — only when you turn it on."
-  echo
-  echo "Verify when on:"
-  echo "  keys-layer-ctl status"
-  echo "  tail -20 /var/log/keys-layer.log"
-  echo
-  echo "Config edits hot-reload while remapping is on."
-else
-  echo "Run in foreground:"
-  echo "  sudo ${BIN_PATH} ${CONFIG_PATH}"
-fi
+SETUP_ARGS=()
+[[ "${NO_DAEMON}" -eq 1 ]] && SETUP_ARGS+=(--no-daemon)
+RUN_AS=()
+[[ "$(id -u)" -eq 0 ]] && RUN_AS=(sudo -u "${REAL_USER}" -H)
+${RUN_AS[@]+"${RUN_AS[@]}"} env KEYS_LAYER_BIN="${BIN_PATH}" \
+  "${BIN_DIR}/keys-layer-setup" ${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"}
 echo
 echo "Uninstall:  ./scripts/uninstall.sh"
-echo "Docs:       prerequisite.md · configuration.md"

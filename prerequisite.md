@@ -1,6 +1,6 @@
 # Prerequisites (macOS)
 
-Do these **before** installing `keys-layer`. They are **permanent** — not a one-time bootstrap you can uninstall later while still using keys-layer.
+`keys-layer-setup` handles these for you; this page explains what it does and how to do it by hand. They are **permanent** — not a one-time bootstrap you can uninstall later while still using keys-layer.
 
 Related: [quickstart](./quickstart.md) · [installation](./installation.md) · [autostart](./autostart.md) · [uninstall](./uninstall.md) · [configuration](./configuration.md) · [README](./README.md)
 
@@ -81,9 +81,8 @@ You should see the daemon process and an activated pqrs extension.
 Driver extensions often reset, and a background-only VirtualHID daemon dies. keys-layer then **KeepAlive-loops**: seize keyboard → `connect_failed asio.system:2` → release → restart every few seconds (keyboard “dies” periodically).
 
 ```bash
-keys-layer-emergency-stop          # stop the loop; keyboard back to macOS
-./scripts/setup-virtualhid.sh --no-pkg   # forceActivate + persistent daemon LaunchDaemon
-keys-layer-setup                   # start keys-layer again
+keys-layer-emergency-stop   # stop the loop; keyboard back to macOS
+keys-layer-setup            # repair the driver and start again
 ```
 
 Confirm:

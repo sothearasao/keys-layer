@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 struct KeyboardItem: Identifiable, Equatable {
@@ -67,23 +68,23 @@ enum DaemonController {
     return "keys-layer-ctl"
   }
 
+  /// Whether a process named exactly `keys-layer` exists. Polled every 2s, so ask
+  /// the kernel directly instead of spawning a login shell each time.
   static func statusOn() -> Bool {
-    runCtl("status").exitCode == 0
-  }
-
-  /// Keep the remapper alive — it exits if this file goes stale (menu quit).
-  static func pulseMenuHeartbeat() {
-    let url = configDir().appendingPathComponent("menu.heartbeat")
-    try? FileManager.default.createDirectory(
-      at: configDir(), withIntermediateDirectories: true
-    )
-    let ts = String(Int(Date().timeIntervalSince1970))
-    try? ts.write(to: url, atomically: true, encoding: .utf8)
-  }
-
-  static func clearMenuHeartbeat() {
-    let url = configDir().appendingPathComponent("menu.heartbeat")
-    try? FileManager.default.removeItem(at: url)
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+    let stride = MemoryLayout<kinfo_proc>.stride
+    var size = 0
+    guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0 else { return false }
+    // Leave room for processes started between the two calls.
+    size += 64 * stride
+    var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / stride)
+    size = procs.count * stride
+    guard sysctl(&mib, UInt32(mib.count), &procs, &size, nil, 0) == 0 else { return false }
+    return procs.prefix(size / stride).contains { proc in
+      withUnsafeBytes(of: proc.kp_proc.p_comm) { raw in
+        raw.prefix { $0 != 0 }.elementsEqual("keys-layer".utf8)
+      }
+    }
   }
 
   static func clearConnectedKeyboardsFile() {
@@ -95,13 +96,30 @@ enum DaemonController {
       .appendingPathComponent(".config/keys-layer")
   }
 
+  private static let deniedLock = NSLock()
+  private static var deniedCache: (size: Int, modified: Date, denied: Bool)?
+
   static func currentSessionDeniedPrivacy() -> Bool {
     let log = "/var/log/keys-layer.log"
+    // Polled every 2s; only re-read the log when it changed.
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: log),
+          let size = attrs[.size] as? Int,
+          let modified = attrs[.modificationDate] as? Date
+    else { return false }
+    deniedLock.lock()
+    defer { deniedLock.unlock() }
+    if let c = deniedCache, c.size == size, c.modified == modified { return c.denied }
+    let denied = scanLogForDenial(log)
+    deniedCache = (size, modified, denied)
+    return denied
+  }
+
+  private static func scanLogForDenial(_ log: String) -> Bool {
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: log)),
           let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
     else { return false }
 
-    let marker = "keys-layer (DriverKit) running"
+    let marker = "keys-layer starting"
     let session: String
     if let range = text.range(of: marker, options: .backwards) {
       session = String(text[range.lowerBound...])
@@ -173,13 +191,13 @@ enum DaemonController {
     configDir().appendingPathComponent("connected_keyboards")
   }
 
-  /// Remapper rewrites this every ~5s while running.
+  /// Remapper rewrites this every 30s while running; allow for a missed beat.
   private static func connectedKeyboardsFileIsFresh() -> Bool {
     let path = connectedKeyboardsURL().path
     guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
           let modified = attrs[.modificationDate] as? Date
     else { return false }
-    return Date().timeIntervalSince(modified) < 20
+    return Date().timeIntervalSince(modified) < 75
   }
 
   private static func readConnectedKeyboardsFile() -> [String] {
@@ -275,7 +293,9 @@ enum DaemonController {
     }
     let descriptor = script.executeAndReturnError(&error)
     if let error {
-      let msg = error[NSAppleScript.errorMessage] as? String ?? "authorization failed"
+      // stderr also carries progress lines; the reason is the last one.
+      let full = error[NSAppleScript.errorMessage] as? String ?? "authorization failed"
+      let msg = full.split(whereSeparator: \.isNewline).last.map(String.init) ?? full
       let code = (error[NSAppleScript.errorNumber] as? Int) ?? 1
       if code == -128 {
         throw ControllerError.cancelled
@@ -309,7 +329,7 @@ enum DaemonController {
       case .cancelled:
         return "Cancelled."
       case .commandFailed(let action, let detail):
-        return "keys-layer-ctl \(action) failed: \(detail)"
+        return "Could not turn \(action): \(detail)"
       }
     }
   }

@@ -7,18 +7,26 @@
 #   keys-layer-ctl off     # needs root
 #
 # Exit codes: status → 0 if remapping process is running, 1 if off.
+#             on/prepare → 3 if macOS still needs you to allow the driver extension.
 
 set -euo pipefail
 
 LABEL="local.keys-layer"
 PLIST="/Library/LaunchDaemons/${LABEL}.plist"
+LOG="/var/log/keys-layer.log"
+
+VHID_LABEL="org.pqrs.Karabiner-VirtualHIDDevice-Daemon"
+VHID_MANAGER="/Applications/.Karabiner-VirtualHIDDevice-Manager.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Manager"
+VHID_DAEMON="/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon"
+EXIT_NEEDS_DRIVER_APPROVAL=3
 
 usage() {
   cat <<'EOF'
 keys-layer-ctl — start/stop/status for the keys-layer daemon
 
   keys-layer-ctl status              print on|off (exit 0 if on)
-  keys-layer-ctl on                  ensure config+plist, then start remapping
+  keys-layer-ctl on                  ensure driver+config+plist, then start remapping
+  keys-layer-ctl prepare             same setup as "on" without starting (needs root)
   keys-layer-ctl off                 stop remapping (keyboard back to macOS)
   keys-layer-ctl restart             restart remapping if it is running
   keys-layer-ctl devices             list connected keyboards (name<TAB>on|off; needs root)
@@ -71,7 +79,9 @@ resolve_plist_template() {
   for c in \
     "${KEYS_LAYER_PLIST_IN:-}" \
     "${script_dir}/local.keys-layer.plist.in" \
+    "${script_dir}/../Resources/local.keys-layer.plist.in" \
     "${script_dir}/../packaging/local.keys-layer.plist.in" \
+    "${script_dir}/../share/keys-layer/local.keys-layer.plist.in" \
     /opt/homebrew/opt/keys-layer/share/keys-layer/local.keys-layer.plist.in \
     /usr/local/opt/keys-layer/share/keys-layer/local.keys-layer.plist.in
   do
@@ -87,13 +97,89 @@ resolve_example_config() {
   for c in \
     "${KEYS_LAYER_EXAMPLE:-}" \
     "${script_dir}/examples/config.example.toml" \
+    "${script_dir}/../Resources/config.example.toml" \
     "${script_dir}/../config.example.toml" \
+    "${script_dir}/../share/keys-layer/examples/config.example.toml" \
     /opt/homebrew/opt/keys-layer/share/keys-layer/examples/config.example.toml \
     /usr/local/opt/keys-layer/share/keys-layer/examples/config.example.toml
   do
     [[ -n "$c" && -f "$c" ]] && echo "$c" && return
   done
   echo ""
+}
+
+resolve_virtualhid_setup() {
+  local script_dir
+  script_dir="$(cd "$(dirname "$0")" && pwd)"
+  local c
+  for c in \
+    "${script_dir}/setup-virtualhid.sh" \
+    "${script_dir}/../Resources/setup-virtualhid.sh" \
+    "${script_dir}/../share/keys-layer/setup-virtualhid.sh" \
+    /opt/homebrew/opt/keys-layer/share/keys-layer/setup-virtualhid.sh \
+    /usr/local/opt/keys-layer/share/keys-layer/setup-virtualhid.sh
+  do
+    [[ -f "$c" ]] && echo "$c" && return
+  done
+  echo ""
+}
+
+virtualhid_files_present() {
+  [[ -x "${VHID_MANAGER}" && -x "${VHID_DAEMON}" ]]
+}
+
+virtualhid_daemon_running() {
+  pgrep -x Karabiner-VirtualHIDDevice-Daemon >/dev/null 2>&1
+}
+
+driver_enabled() {
+  local list
+  list="$(systemextensionsctl list 2>/dev/null || true)"
+  printf '%s\n' "${list}" \
+    | grep 'org.pqrs.Karabiner-DriverKit-VirtualHIDDevice' \
+    | grep 'activated enabled' >/dev/null
+}
+
+# Install or repair the VirtualHID driver when any part of it is missing. The
+# files can vanish while the daemon keeps running from memory; without a repair
+# remapping then dies at the next reboot.
+ensure_virtualhid() {
+  if virtualhid_files_present && virtualhid_daemon_running && driver_enabled; then
+    return 0
+  fi
+
+  local setup
+  setup="$(resolve_virtualhid_setup)"
+  if [[ -z "${setup}" ]]; then
+    echo "error: setup-virtualhid.sh not found; reinstall keys-layer" >&2
+    exit 1
+  fi
+  echo "VirtualHID driver needs setup — installing/repairing…" >&2
+  if ! bash "${setup}" >&2; then
+    if virtualhid_daemon_running && driver_enabled; then
+      echo "warning: could not repair VirtualHID files; using the running daemon" >&2
+      return 0
+    fi
+    echo "error: VirtualHID driver setup failed (is this Mac online?)" >&2
+    exit 1
+  fi
+
+  if ! driver_enabled; then
+    echo "Allow the driver, then turn remapping on again: System Settings → General → Login Items & Extensions → Driver Extensions → Karabiner-DriverKit-VirtualHIDDevice" >&2
+    exit "${EXIT_NEEDS_DRIVER_APPROVAL}"
+  fi
+  if ! virtualhid_daemon_running; then
+    echo "error: VirtualHID daemon did not start" >&2
+    exit 1
+  fi
+}
+
+# Karabiner-Elements' own remapper would fight us for the keyboard.
+disable_karabiner_core_service() {
+  local svc="system/org.pqrs.service.daemon.Karabiner-Core-Service"
+  launchctl bootout "${svc}" 2>/dev/null || true
+  launchctl disable "${svc}" 2>/dev/null || true
+  killall Karabiner-Core-Service 2>/dev/null || true
 }
 
 # First Turn On from the menu bar: seed config + LaunchDaemon plist.
@@ -116,7 +202,7 @@ ensure_ready() {
       exit 1
     fi
     cp "${example}" "${config_path}"
-    chown "${real_user}" "${config_path}" 2>/dev/null || true
+    chown "${real_user}" "${config_dir}" "${config_path}" 2>/dev/null || true
     echo "created ${config_path}" >&2
   fi
 
@@ -158,7 +244,6 @@ cmd_status() {
 cmd_off() {
   launchctl bootout "system/${LABEL}" 2>/dev/null || true
   pkill -9 -x keys-layer 2>/dev/null || true
-  pkill -9 -f '/keys-layer( |$)' 2>/dev/null || true
   sleep 0.2
   # Drop stale live list so the menu never shows config/old boards.
   rm -f "$(resolve_home)/.config/keys-layer/connected_keyboards" 2>/dev/null || true
@@ -182,28 +267,29 @@ start_daemon() {
   launchctl kickstart -k "system/${LABEL}" 2>/dev/null || true
 }
 
-# True if the latest "running" session logged Input Monitoring denial.
+# True if the latest session logged Input Monitoring denial.
 session_denied_privacy() {
-  local log="/var/log/keys-layer.log"
-  [[ -f "${log}" ]] || return 1
+  [[ -f "${LOG}" ]] || return 1
   awk '
-    /keys-layer \(DriverKit\) running/ { buf = "" }
+    /^keys-layer starting/ { buf = "" }
     { buf = buf $0 "\n" }
     END { print buf }
-  ' "${log}" | grep -q "not permitted"
+  ' "${LOG}" | grep "not permitted" >/dev/null
 }
 
 # A Karabiner VirtualHID daemon that has run for days can make every remapped
 # key laggy (remapping off = smooth). Restart it on "on" once it is >1 day old.
 refresh_stale_virtualhid() {
   local pid etime
-  pid="$(pgrep -f 'Karabiner-VirtualHIDDevice-Daemon' | head -1)"
+  # Killing a daemon whose binary is gone would leave nothing to restart.
+  [[ -x "${VHID_DAEMON}" ]] || return 0
+  pid="$(pgrep -x Karabiner-VirtualHIDDevice-Daemon | head -1 || true)"
   [[ -n "${pid}" ]] || return 0
-  etime="$(ps -o etime= -p "${pid}" 2>/dev/null | tr -d ' ')"
+  etime="$(ps -o etime= -p "${pid}" 2>/dev/null | tr -d ' ' || true)"
   # etime looks like [[dd-]hh:]mm:ss — a dash means at least one day.
   [[ "${etime}" == *-* ]] || return 0
   echo "restarting stale VirtualHID daemon (up ${etime})" >&2
-  launchctl kickstart -k "system/org.pqrs.Karabiner-VirtualHIDDevice-Daemon" 2>/dev/null || true
+  launchctl kickstart -k "system/${VHID_LABEL}" 2>/dev/null || true
   sleep 2
 }
 
@@ -218,8 +304,14 @@ wait_until_running() {
   return 1
 }
 
-cmd_on() {
+cmd_prepare() {
   ensure_ready
+  disable_karabiner_core_service
+  ensure_virtualhid
+}
+
+cmd_on() {
+  cmd_prepare
   # Prevent multi-GB logs (is_sink_ready spam from older builds).
   if [[ -f /var/log/keys-layer.log ]]; then
     local sz
@@ -302,7 +394,7 @@ ensure_user_config() {
       exit 1
     fi
     cp "${example}" "${config_path}"
-    chown "${real_user}" "${config_path}" 2>/dev/null || true
+    chown "${real_user}" "${config_dir}" "${config_path}" 2>/dev/null || true
   fi
 }
 
@@ -490,6 +582,11 @@ cmd_restart() {
   echo "on"
 }
 
+# Sourced (keys-layer-setup, tests): expose the functions only.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 cmd="${1:-}"
 case "${cmd}" in
   status) cmd_status ;;
@@ -499,6 +596,13 @@ case "${cmd}" in
       exit 1
     fi
     cmd_on
+    ;;
+  prepare)
+    if [[ "$(id -u)" -ne 0 ]]; then
+      echo "error: 'prepare' requires root (sudo keys-layer-ctl prepare)" >&2
+      exit 1
+    fi
+    cmd_prepare
     ;;
   off)
     if [[ "$(id -u)" -ne 0 ]]; then

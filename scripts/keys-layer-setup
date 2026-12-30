@@ -1,35 +1,30 @@
 #!/usr/bin/env bash
-# Post-Homebrew (or generic) setup: config + LaunchDaemon for keys-layer.
+# One command to go from "installed" to "remapping works" (macOS).
 #
-# Finds the keys-layer binary on PATH (Homebrew prefix or /usr/local/bin).
+# Installs the VirtualHID driver if needed, creates config + LaunchDaemon, starts
+# remapping, walks through the two approvals only you can give, opens the menu app.
+# Safe to re-run: after an upgrade, or whenever remapping stops working.
 #
 # Usage:
-#   keys-layer-setup              # config + LaunchDaemon (remapping left OFF)
-#   keys-layer-setup --start      # also start remapping now
+#   keys-layer-setup              # full setup, remapping ON
+#   keys-layer-setup --no-start   # driver + config + LaunchDaemon, remapping untouched
 #   keys-layer-setup --no-daemon  # config only
 
 set -euo pipefail
 
 NO_DAEMON=0
-START_NOW=0
+START_NOW=1
 for arg in "$@"; do
   case "$arg" in
     --no-daemon) NO_DAEMON=1 ;;
-    --start) START_NOW=1 ;;
+    --no-start) START_NOW=0 ;;
+    --start) ;; # default now; still accepted
     -h|--help)
-      cat <<'EOF'
-keys-layer-setup — create config and LaunchDaemon (menu-bar controlled)
-
-  keys-layer-setup              config + plist; remapping stays OFF
-  keys-layer-setup --start      also start remapping now
-  keys-layer-setup --no-daemon  config only
-
-Use Keys Layer.app (or keys-layer-ctl on|off) to toggle remapping.
-EOF
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown option: $arg" >&2
+      echo "unknown option: $arg (try --help)" >&2
       exit 1
       ;;
   esac
@@ -39,129 +34,105 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "error: macOS only" >&2
   exit 1
 fi
-
-REAL_USER="${SUDO_USER:-${USER}}"
-if [[ "$REAL_USER" == "root" ]]; then
+if [[ "$(id -u)" -eq 0 ]]; then
   echo "error: run as your login user (sudo is prompted when needed)" >&2
   exit 1
 fi
-REAL_HOME="$(dscl . -read "/Users/${REAL_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
-if [[ -z "${REAL_HOME}" || ! -d "${REAL_HOME}" ]]; then
-  REAL_HOME="$(eval echo "~${REAL_USER}")"
-fi
 
-# Prefer explicit env (Homebrew opt path — stable across upgrades), then PATH.
-if [[ -n "${KEYS_LAYER_BIN:-}" && -x "${KEYS_LAYER_BIN}" ]]; then
-  BIN_PATH="${KEYS_LAYER_BIN}"
-elif [[ -x /opt/homebrew/opt/keys-layer/bin/keys-layer ]]; then
-  BIN_PATH="/opt/homebrew/opt/keys-layer/bin/keys-layer"
-elif [[ -x /usr/local/opt/keys-layer/bin/keys-layer ]]; then
-  BIN_PATH="/usr/local/opt/keys-layer/bin/keys-layer"
-elif command -v keys-layer >/dev/null 2>&1; then
-  BIN_PATH="$(command -v keys-layer)"
-elif [[ -x /usr/local/bin/keys-layer ]]; then
-  BIN_PATH="/usr/local/bin/keys-layer"
-else
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CTL="${SCRIPT_DIR}/keys-layer-ctl"
+# shellcheck source=keys-layer-ctl
+source "${CTL}"
+
+BIN_PATH="$(resolve_bin)"
+if [[ -z "${BIN_PATH}" ]]; then
   echo "error: keys-layer binary not found. Install with Homebrew or ./scripts/install.sh" >&2
   exit 1
 fi
 
-CONFIG_DIR="${REAL_HOME}/.config/keys-layer"
-CONFIG_PATH="${CONFIG_DIR}/config.toml"
-PLIST_LABEL="local.keys-layer"
-PLIST_DEST="/Library/LaunchDaemons/${PLIST_LABEL}.plist"
+root_ctl() {
+  sudo env \
+    KEYS_LAYER_BIN="${BIN_PATH}" \
+    KEYS_LAYER_EXAMPLE="${KEYS_LAYER_EXAMPLE:-}" \
+    KEYS_LAYER_PLIST_IN="${KEYS_LAYER_PLIST_IN:-}" \
+    bash "${CTL}" "$@"
+}
 
-# Example config: next to this script (Homebrew pkgshare) or repo.
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-EXAMPLE_CANDIDATES=(
-  "${KEYS_LAYER_EXAMPLE:-}"
-  "${SCRIPT_DIR}/examples/config.example.toml"
-  "${SCRIPT_DIR}/../config.example.toml"
-  "${SCRIPT_DIR}/config.example.toml"
-)
-EXAMPLE_CONFIG=""
-for c in "${EXAMPLE_CANDIDATES[@]}"; do
-  [[ -n "$c" && -f "$c" ]] && EXAMPLE_CONFIG="$c" && break
-done
+# Run a ctl action; if macOS wants the driver approved first, wait and retry.
+run_with_driver_approval() {
+  local rc=0 waited=0
+  root_ctl "$1" || rc=$?
+  [[ "${rc}" -eq "${EXIT_NEEDS_DRIVER_APPROVAL}" ]] || return "${rc}"
 
-# Plist template
-PLIST_CANDIDATES=(
-  "${KEYS_LAYER_PLIST_IN:-}"
-  "${SCRIPT_DIR}/local.keys-layer.plist.in"
-  "${SCRIPT_DIR}/../packaging/local.keys-layer.plist.in"
-)
-PLIST_TEMPLATE=""
-for c in "${PLIST_CANDIDATES[@]}"; do
-  [[ -n "$c" && -f "$c" ]] && PLIST_TEMPLATE="$c" && break
-done
+  echo
+  echo "==> waiting for you to enable the driver extension (Ctrl-C to stop)…"
+  until driver_enabled; do
+    sleep 2
+    waited=$((waited + 2))
+    if [[ "${waited}" -ge 600 ]]; then
+      echo "error: driver still not enabled. Enable it, then re-run keys-layer-setup" >&2
+      return 1
+    fi
+  done
+  echo "==> driver enabled"
+  root_ctl "$1"
+}
 
-echo "==> keys-layer-setup"
-echo "    user:   ${REAL_USER}"
-echo "    binary: ${BIN_PATH}"
-echo "    config: ${CONFIG_PATH}"
-echo
+wait_for_privacy() {
+  while session_denied_privacy; do
+    printf '%s' "${BIN_PATH}" | pbcopy 2>/dev/null || true
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent" 2>/dev/null || true
+    echo
+    echo "==> macOS is blocking keyboard access. In Privacy & Security, enable this"
+    echo "    binary under BOTH Input Monitoring and Accessibility:"
+    echo "      ${BIN_PATH}"
+    echo "    (path copied — click +, press Cmd-Shift-G, paste. If it is already"
+    echo "    listed, remove it with − first: an upgrade invalidates the old entry.)"
+    if [[ ! -t 0 ]]; then
+      echo "Then re-run: keys-layer-setup" >&2
+      return 1
+    fi
+    read -r -p "    Press Return when done… "
+    root_ctl on
+  done
+}
 
-mkdir -p "${CONFIG_DIR}"
-if [[ -f "${CONFIG_PATH}" ]]; then
-  echo "==> keeping existing config"
-else
-  if [[ -z "${EXAMPLE_CONFIG}" ]]; then
-    echo "error: config.example.toml not found; create ${CONFIG_PATH} manually" >&2
-    exit 1
+open_menu() {
+  if command -v keys-layer-menu >/dev/null 2>&1; then
+    keys-layer-menu
+  elif [[ -d "/Applications/Keys Layer.app" ]]; then
+    open "/Applications/Keys Layer.app"
   fi
-  cp "${EXAMPLE_CONFIG}" "${CONFIG_PATH}"
-  chown "${REAL_USER}" "${CONFIG_PATH}" 2>/dev/null || true
-  echo "==> created ${CONFIG_PATH}"
-fi
+}
+
+echo "==> keys-layer setup"
+echo "    binary: ${BIN_PATH}"
+echo "    config: $(resolve_config_path)"
+
+ensure_user_config
 
 if [[ "${NO_DAEMON}" -eq 1 ]]; then
-  echo "==> skipping LaunchDaemon (--no-daemon)"
-  echo "    run: sudo ${BIN_PATH} ${CONFIG_PATH}"
+  echo "==> config ready; skipping driver and LaunchDaemon (--no-daemon)"
+  echo "    run: sudo ${BIN_PATH} $(resolve_config_path)"
   exit 0
 fi
 
-if [[ -z "${PLIST_TEMPLATE}" ]]; then
-  echo "error: local.keys-layer.plist.in not found" >&2
+if [[ "${START_NOW}" -eq 0 ]]; then
+  run_with_driver_approval prepare
+  open_menu
+  echo "==> ready. Turn remapping on from the menu bar."
+  exit 0
+fi
+
+run_with_driver_approval on
+wait_for_privacy
+open_menu
+
+if ! is_running; then
+  echo "error: remapping did not start. Last log lines:" >&2
+  tail -20 "${LOG}" >&2 || true
   exit 1
 fi
-
-echo "==> installing LaunchDaemon (manual start — menu bar / keys-layer-ctl)"
-TMP_PLIST="$(mktemp)"
-sed \
-  -e "s|__KEYS_LAYER_BIN__|${BIN_PATH}|g" \
-  -e "s|__KEYS_LAYER_CONFIG__|${CONFIG_PATH}|g" \
-  "${PLIST_TEMPLATE}" > "${TMP_PLIST}"
-plutil -lint "${TMP_PLIST}" >/dev/null
-sudo cp "${TMP_PLIST}" "${PLIST_DEST}"
-rm -f "${TMP_PLIST}"
-sudo chown root:wheel "${PLIST_DEST}"
-sudo chmod 644 "${PLIST_DEST}"
-
-# Leave remapping OFF; only the menu bar / ctl starts it.
-sudo launchctl bootout "system/${PLIST_LABEL}" 2>/dev/null || true
-sudo pkill -9 -x keys-layer 2>/dev/null || true
-
-echo "==> disabling Karabiner-Core-Service if present"
-sudo launchctl bootout system/org.pqrs.service.daemon.Karabiner-Core-Service 2>/dev/null || true
-sudo launchctl disable system/org.pqrs.service.daemon.Karabiner-Core-Service 2>/dev/null || true
-sudo killall Karabiner-Core-Service 2>/dev/null || true
-
-if [[ "${START_NOW}" -eq 1 ]]; then
-  echo "==> starting remapping (--start)"
-  sudo launchctl enable "system/${PLIST_LABEL}" 2>/dev/null || true
-  sudo launchctl bootstrap system "${PLIST_DEST}" 2>/dev/null || \
-    sudo launchctl bootstrap system "${PLIST_DEST}"
-  sudo launchctl kickstart -k "system/${PLIST_LABEL}"
-fi
-
 echo
-echo "==> done"
-echo "Remapping is controlled from the menu bar (not at login)."
-echo "  open Keys Layer.app   # or: keys-layer-menu"
-echo "  keys-layer-ctl on|off|status"
-echo
-echo "Grant Accessibility + Input Monitoring to:"
-echo "  ${BIN_PATH}"
-echo "Then Turn Remapping On once so TCC applies to a fresh process."
-echo "Verify when on:"
-echo "  tail -20 /var/log/keys-layer.log"
+echo "==> remapping is ON. Use the keyboard icon in the menu bar to turn it off/on."
+echo "    config: $(resolve_config_path) (reloads when you save)"

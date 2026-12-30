@@ -82,6 +82,16 @@ else
   exit 1
 fi
 
+# Everything ctl needs to install the driver, config and service by itself.
+for f in \
+  "${ROOT}/scripts/setup-virtualhid.sh" \
+  "${ROOT}/packaging/org.pqrs.Karabiner-VirtualHIDDevice-Daemon.plist" \
+  "${ROOT}/packaging/local.keys-layer.plist.in" \
+  "${ROOT}/config.example.toml"
+do
+  cp "$f" "${APP}/Contents/Resources/"
+done
+
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "${APP}" 2>/dev/null || true
 fi

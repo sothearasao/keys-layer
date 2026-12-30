@@ -342,13 +342,10 @@ fn parse_table_binding(
             )));
         }
         let physical = KeyName::new(key);
-        let tap = table.tap.map(KeyName::new).and_then(|t| {
-            if native == NativeMode::Disable && t == physical {
-                None
-            } else {
-                Some(t)
-            }
-        });
+        let tap = table
+            .tap
+            .map(KeyName::new)
+            .filter(|t| !(native == NativeMode::Disable && *t == physical));
         return Ok(KeyBinding::Hold {
             tap,
             hold,

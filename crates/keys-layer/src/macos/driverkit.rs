@@ -17,13 +17,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use karabiner_driverkit::{
     driver_activated, fetch_devices, grab, is_sink_ready, register_device, regrab_input,
-    release, release_input_only, send_key, wait_key, DKEvent,
+    release, send_key, wait_key, DKEvent,
 };
 use keys_layer_core::{load_config, Engine, InputEvent, KeyName, OutputEvent};
 
 use super::caps_lock;
 use super::hid_usage::{key_name_to_usage, usage_to_key_name, PAGE_KEYBOARD};
 use super::media_keys;
+use super::notify_port::release_input;
 use super::reload::{self, ReloadHandles};
 
 const VALUE_RELEASE: u64 = 0;
@@ -33,7 +34,7 @@ const VALUE_REPEAT: u64 = 2;
 /// HID Generic Desktop — mouse axes live here on composite BT devices.
 const PAGE_GENERIC_DESKTOP: u32 = 0x01;
 
-/// Set by the hotplug thread before `release_input_only`; main loop regrabs instead of exiting.
+/// Set by the hotplug thread before `release_input`; main loop regrabs instead of exiting.
 static HOTPLUG_RESEIZE: AtomicBool = AtomicBool::new(false);
 /// Set when VirtualHID sink dies (sleep/wake or send_key rc=2); main loop recovers.
 static SINK_RECOVER: AtomicBool = AtomicBool::new(false);
@@ -236,7 +237,7 @@ pub fn run(config_path: &Path) -> Result<(), String> {
         eprintln!(
             "VirtualHID sink not ready after grab — releasing keyboards and retrying"
         );
-        release_input_only();
+        release_input();
         SINK_RECOVER.store(true, Ordering::SeqCst);
     }
 
@@ -337,7 +338,7 @@ pub fn run(config_path: &Path) -> Result<(), String> {
                 "virtual keyboard sink lost — releasing physical keyboards \
                  so the Mac stays usable (will reseize when VirtualHID returns)",
             );
-            // release_input_only closes the pipe; next wait_key returns 0.
+            // release_input closes the pipe; next wait_key returns 0.
             continue;
         }
 
@@ -446,11 +447,11 @@ fn release_for_recovery(reason: &str) {
     SINK_RECOVER.store(true, Ordering::SeqCst);
     if INPUT_SEIZED.swap(false, Ordering::SeqCst) {
         eprintln!("{reason}");
-        release_input_only();
+        release_input();
     }
 }
 
-/// After `release_input_only`, wait for the sink and reseize registered devices.
+/// After `release_input`, wait for the sink and reseize registered devices.
 ///
 /// Safety: if VirtualHID flaps (common after sleep), we **stay released** for a
 /// cooldown instead of reseizing into a half-dead sink (that bricks the keyboard).
@@ -490,7 +491,7 @@ fn recover_input_after_release(context: &str) -> Result<(), String> {
     thread::sleep(Duration::from_millis(500));
     if !is_sink_ready() {
         eprintln!("{context}: sink dropped right after regrab — releasing again");
-        release_input_only();
+        release_input();
         INPUT_SEIZED.store(false, Ordering::SeqCst);
         SINK_RECOVER.store(true, Ordering::SeqCst);
         return Err(format!(
@@ -681,10 +682,8 @@ fn maybe_truncate_log() {
     *last = Some(Instant::now());
     drop(last);
     let path = "/var/log/keys-layer.log";
-    if fs::metadata(path).map(|m| m.len()).unwrap_or(0) > 2_000_000 {
-        if fs::write(path, "").is_ok() {
-            eprintln!("truncated /var/log/keys-layer.log (kept under 2MB)");
-        }
+    if fs::metadata(path).map(|m| m.len()).unwrap_or(0) > 2_000_000 && fs::write(path, "").is_ok() {
+        eprintln!("truncated /var/log/keys-layer.log (kept under 2MB)");
     }
 }
 
@@ -900,7 +899,7 @@ fn start_hotplug_watcher(
 
             HOTPLUG_RESEIZE.store(true, Ordering::SeqCst);
             if INPUT_SEIZED.swap(false, Ordering::SeqCst) {
-                release_input_only();
+                release_input();
             }
             // Cooldown so a flaky regrab cannot spin.
             thread::sleep(Duration::from_secs(3));

@@ -141,9 +141,9 @@ dependencies = [
 
 [[package]]
 name = "karabiner-driverkit"
-version = "0.3.0"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b20bae7924951876a41b469ac758032c42f5a142103d47a3bfe843dd954a1761"
+checksum = "20ca9dd2a190e2aa6706c98e2964a96b095c0c10ae6db515742e2fe49c8bd011"
 dependencies = [
  "cc",
  "os_info",
